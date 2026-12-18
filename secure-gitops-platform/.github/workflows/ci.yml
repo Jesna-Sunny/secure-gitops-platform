@@ -1,0 +1,71 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    paths: ["app/**", ".github/workflows/**"]
+  pull_request:
+
+permissions:
+  contents: write      # to commit the new image tag (GitOps update)
+  packages: write      # to push to GitHub Container Registry
+  security-events: write
+
+env:
+  IMAGE: ghcr.io/jesna-sunny/secure-gitops-demo
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r app/requirements-dev.txt
+      - run: pytest -q
+        working-directory: app
+
+  build-scan-deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -t $IMAGE:${{ github.sha }} app
+
+      # Security automation: fail the pipeline on HIGH/CRITICAL vulnerabilities.
+      - name: Trivy vulnerability scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.IMAGE }}:${{ github.sha }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
+
+      # Scan the Kubernetes manifests and Terraform for misconfigurations too.
+      - name: Trivy config scan (IaC + manifests)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: config
+          scan-ref: .
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+
+      - name: Push image
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+          docker push $IMAGE:${{ github.sha }}
+
+      # GitOps: change the desired state in Git; Argo CD deploys it.
+      - name: Update image tag in k8s/kustomization.yaml
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: |
+          sed -i "s/newTag: .*/newTag: ${{ github.sha }}/" k8s/kustomization.yaml
+          git config user.name "Jesna Sunny"
+          git config user.email "jesnasunnydr2001@gmail.com"
+          git commit -am "Deploy image ${GITHUB_SHA::7}"
+          git push

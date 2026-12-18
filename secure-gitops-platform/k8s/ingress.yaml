@@ -1,0 +1,21 @@
+# NGINX Ingress acts as the API gateway in front of the service.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: demo-api
+  namespace: demo
+  annotations:
+    nginx.ingress.kubernetes.io/limit-rps: "10"   # simple rate limiting at the gateway
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: demo.localtest.me
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: demo-api
+                port:
+                  number: 80
